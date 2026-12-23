@@ -1,0 +1,191 @@
+name: Nowen MCP Scope and Tools CI
+
+on:
+  push:
+    branches:
+      - main
+      - release/v1.5.2
+    paths:
+      - "packages/nowen-mcp/**"
+      - "Dockerfile"
+      - "backend/src/mcp.ts"
+      - "backend/tests/mcp-embedded.test.ts"
+      - "backend/tests/mcp-ai-archive.test.ts"
+      - "backend/src/routes/ai-memory.ts"
+      - "backend/src/services/aiMemoryService.ts"
+      - "frontend/src/components/settings/__tests__/McpConnectionPanel.test.tsx"
+      - "frontend/src/components/settings/McpConnectionPanel.tsx"
+      - "frontend/src/components/settings/McpQuickConnect.tsx"
+      - "frontend/src/components/settings/__tests__/McpQuickConnect.test.tsx"
+      - "frontend/src/lib/mcpConnections.ts"
+      - "frontend/src/lib/__tests__/mcpConnections.test.ts"
+      - "frontend/src/components/SettingsModal.tsx"
+      - "frontend/src/components/TokenManagement.tsx"
+      - "backend/src/middleware/api-token-resource-scope.ts"
+      - "backend/tests/api-token-resource-scope.test.ts"
+      - "backend/tests/mcp-knowledge-tree-p0.test.ts"
+      - "backend/tests/mcp-automation-p2.test.ts"
+      - "backend/src/automation/workflowService.ts"
+      - "backend/src/routes/automations.ts"
+      - "backend/src/lib/api-tokens.ts"
+      - "backend/src/routes/files.ts"
+      - "backend/src/routes/attachment-folders.ts"
+      - "backend/src/routes/attachment-trash.ts"
+      - "backend/src/routes/tasks.ts"
+      - "backend/src/lib/taskRecurrenceDeletion.ts"
+      - "backend/src/services/taskNoteSnapshot.ts"
+      - "backend/src/routes/knowledge-tree.ts"
+      - "backend/src/services/apiTokenNotebookAccess.ts"
+      - "backend/src/routes/tokens.ts"
+      - "backend/src/routes/notes.ts"
+      - "backend/src/routes/search.ts"
+      - "backend/tests/mcp-team-space.test.ts"
+      - "backend/tests/mcp-task-delete.test.ts"
+      - "backend/src/db/novelStudioMigration.ts"
+      - "backend/src/novel-studio/**"
+      - "backend/src/routes/novel-studio.ts"
+      - "backend/tests/novel-studio.test.ts"
+      - "backend/tests/novel-studio-token.test.ts"
+      - "backend/tests/mcp-novel-studio.test.ts"
+      - "scripts/sync-novel-engine.mjs"
+      - "frontend/src/i18n/mcpConnectTranslations.ts"
+      - ".github/workflows/mcp-scope-and-tools-ci.yml"
+  pull_request:
+    paths:
+      - "packages/nowen-mcp/**"
+      - "Dockerfile"
+      - "backend/src/mcp.ts"
+      - "backend/tests/mcp-embedded.test.ts"
+      - "backend/tests/mcp-ai-archive.test.ts"
+      - "backend/src/routes/ai-memory.ts"
+      - "backend/src/services/aiMemoryService.ts"
+      - "frontend/src/components/settings/__tests__/McpConnectionPanel.test.tsx"
+      - "frontend/src/components/settings/McpConnectionPanel.tsx"
+      - "frontend/src/components/settings/McpQuickConnect.tsx"
+      - "frontend/src/components/settings/__tests__/McpQuickConnect.test.tsx"
+      - "frontend/src/lib/mcpConnections.ts"
+      - "frontend/src/lib/__tests__/mcpConnections.test.ts"
+      - "frontend/src/components/SettingsModal.tsx"
+      - "frontend/src/components/TokenManagement.tsx"
+      - "backend/src/middleware/api-token-resource-scope.ts"
+      - "backend/tests/api-token-resource-scope.test.ts"
+      - "backend/tests/mcp-knowledge-tree-p0.test.ts"
+      - "backend/tests/mcp-automation-p2.test.ts"
+      - "backend/src/automation/workflowService.ts"
+      - "backend/src/routes/automations.ts"
+      - "backend/src/lib/api-tokens.ts"
+      - "backend/src/routes/files.ts"
+      - "backend/src/routes/attachment-folders.ts"
+      - "backend/src/routes/attachment-trash.ts"
+      - "backend/src/routes/tasks.ts"
+      - "backend/src/lib/taskRecurrenceDeletion.ts"
+      - "backend/src/services/taskNoteSnapshot.ts"
+      - "backend/src/routes/knowledge-tree.ts"
+      - "backend/src/services/apiTokenNotebookAccess.ts"
+      - "backend/src/routes/tokens.ts"
+      - "backend/src/routes/notes.ts"
+      - "backend/src/routes/search.ts"
+      - "backend/tests/mcp-team-space.test.ts"
+      - "backend/tests/mcp-task-delete.test.ts"
+      - "backend/src/db/novelStudioMigration.ts"
+      - "backend/src/novel-studio/**"
+      - "backend/src/routes/novel-studio.ts"
+      - "backend/tests/novel-studio.test.ts"
+      - "backend/tests/novel-studio-token.test.ts"
+      - "backend/tests/mcp-novel-studio.test.ts"
+      - "scripts/sync-novel-engine.mjs"
+      - "frontend/src/i18n/mcpConnectTranslations.ts"
+      - ".github/workflows/mcp-scope-and-tools-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp-build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: npm
+          cache-dependency-path: packages/nowen-mcp/package-lock.json
+      - name: Install MCP package
+        run: npm ci --prefix packages/nowen-mcp
+      - name: Build and test MCP
+        run: npm test --prefix packages/nowen-mcp
+
+  mcp-ui-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+      - name: Verify MCP connection settings type safety
+        run: npx tsc -p tsconfig.app.json --noEmit
+        working-directory: frontend
+      - name: Test embedded MCP controls and real protocol diagnostics
+        run: npx vitest run src/components/settings/__tests__/McpConnectionPanel.test.tsx src/components/settings/__tests__/McpQuickConnect.test.tsx src/components/settings/__tests__/MigrationConnectionSetup.test.tsx src/lib/__tests__/mcpConnections.test.ts src/components/__tests__/TokenManagement.deletion.test.tsx
+        working-directory: frontend
+
+  api-token-scope-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        run: npm ci --prefix backend
+      - name: Build embedded MCP runtime
+        run: |
+          npm ci --prefix packages/nowen-mcp
+          npm run build --prefix packages/nowen-mcp
+      - name: Test embedded MCP identity and authorization
+        run: node --import tsx --test tests/mcp-embedded.test.ts tests/mcp-ai-archive.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test PAT resource and task boundaries
+        run: node --import tsx --test tests/api-token-resource-scope.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test team-space MCP grants through embedded HTTP and standalone stdio MCP
+        run: node --import tsx --test tests/mcp-team-space.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test confirmed personal task deletion through embedded HTTP and standalone stdio MCP
+        run: node --import tsx --test tests/mcp-task-delete.test.ts tests/openapi-tasks.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test Novel Studio permissions and its MCP tools through embedded HTTP and standalone stdio MCP
+        run: node --import tsx --test tests/novel-studio.test.ts tests/novel-studio-token.test.ts tests/mcp-novel-studio.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test real knowledge-tree route via MCP API Token
+        run: node --import tsx --test tests/mcp-knowledge-tree-p0.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test
+      - name: Test workflow ownership, version checks and token permissions
+        run: node --import tsx --test tests/mcp-automation-p2.test.ts
+        working-directory: backend
+        env:
+          NODE_ENV: test

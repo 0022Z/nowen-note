@@ -1,0 +1,335 @@
+name: Unified Release Build
+run-name: Release build ${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      request_id: { description: Unique request UUID, required: true, type: string }
+      commit_sha: { description: Exact HEAD SHA of the selected branch, required: true, type: string }
+      version: { description: Committed stable X.Y.Z version, required: true, type: string }
+      targets: { description: 'Comma-separated targets: pc,android,ios,store,docker,fpk,fpk-native,upk,clipper,hot or all', required: true, default: 'pc,fpk', type: string }
+      notes: { description: Optional release notes, required: false, type: string }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: release-build-${{ inputs.request_id }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - id: plan
+        env:
+          RC_REQUEST_ID: ${{ inputs.request_id }}
+          RC_SHA: ${{ inputs.commit_sha }}
+          RC_VERSION: ${{ inputs.version }}
+          RC_TARGETS: ${{ inputs.targets }}
+          RC_NOTES: ${{ inputs.notes }}
+          RC_ANDROID_SIGNING_READY: ${{ secrets.NOWEN_ANDROID_KEYSTORE_B64 != '' && secrets.NOWEN_ANDROID_KEYSTORE_PASSWORD != '' && secrets.NOWEN_ANDROID_KEY_ALIAS != '' }}
+          NOWEN_ANDROID_CERT_SHA256: ${{ vars.NOWEN_ANDROID_CERT_SHA256 }}
+          RC_IOS_SIGNING_READY: ${{ secrets.IOS_CERTIFICATE_BASE64 != '' && secrets.IOS_CERTIFICATE_PASSWORD != '' && secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' && secrets.IOS_KEYCHAIN_PASSWORD != '' }}
+          RC_HOT_UPDATE_SIGNING_READY: ${{ secrets.NOWEN_HOT_UPDATE_PRIVATE_KEY != '' }}
+          # Official GitHub macOS distribution is always unsigned/unnotarized.
+          RC_MAC_SIGNING_ENABLED: 'false'
+          RC_MAC_SIGNING_READY: 'false'
+          FNPACK_URL: ${{ vars.FNPACK_URL }}
+          FNPACK_SHA256: ${{ vars.FNPACK_SHA256 }}
+          NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON: ${{ vars.NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON }}
+        run: node scripts/release-cloud-ci.mjs plan
+      - run: npm ci
+      - run: npm run test:update-release && npm run test:microsoft-store && npm run test:hot-update && npm run test:fpk-native
+      - run: node scripts/verify-extension-ecosystem-rc1.mjs
+  desktop:
+    needs: plan
+    if: needs.plan.outputs.platforms != '[]'
+    uses: ./.github/workflows/release-center-candidate.yml
+    with:
+      request_id: ${{ inputs.request_id }}
+      commit_sha: ${{ inputs.commit_sha }}
+      version: ${{ inputs.version }}
+      platforms: ${{ needs.plan.outputs.platforms }}
+      mac_signing: false
+  ios:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'ios')
+    uses: ./.github/workflows/ios-release.yml
+    with:
+      commit_sha: ${{ inputs.commit_sha }}
+      version: ${{ inputs.version }}
+      artifact_name: release-ios
+    secrets:
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+  store:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'store')
+    uses: ./.github/workflows/microsoft-store-appx.yml
+    with:
+      commit_sha: ${{ inputs.commit_sha }}
+      artifact_name: release-store
+  android:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - name: Prepare and build frontend
+        env:
+          NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON: ${{ vars.NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON }}
+        run: |
+          node scripts/release-cloud-ci.mjs prepare
+          npm ci
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          cd frontend && npx cap sync android
+      - name: Install the pinned Android SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+      - name: Verify Java Properties signing-secret escaping
+        run: node --test scripts/tests/release-cloud-android-signing.test.mjs
+      - name: Inject signing material
+        env:
+          NOWEN_ANDROID_CERT_SHA256: ${{ vars.NOWEN_ANDROID_CERT_SHA256 }}
+          NOWEN_ANDROID_KEYSTORE_B64: ${{ secrets.NOWEN_ANDROID_KEYSTORE_B64 }}
+          NOWEN_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.NOWEN_ANDROID_KEYSTORE_PASSWORD }}
+          NOWEN_ANDROID_KEY_ALIAS: ${{ secrets.NOWEN_ANDROID_KEY_ALIAS }}
+          NOWEN_ANDROID_KEY_PASSWORD: ${{ secrets.NOWEN_ANDROID_KEY_PASSWORD }}
+        run: node scripts/release-cloud-ci.mjs android-signing
+      - name: Build signed APK and AAB
+        working-directory: frontend/android
+        run: bash gradlew --no-daemon assembleRelease bundleRelease
+      - name: Verify Android package identity, version and pinned signing certificate
+        env:
+          RC_VERSION: ${{ inputs.version }}
+          NOWEN_ANDROID_CERT_SHA256: ${{ vars.NOWEN_ANDROID_CERT_SHA256 }}
+        run: node scripts/release-cloud-ci.mjs android-stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-android/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove signing material
+        if: always()
+        run: rm -f frontend/android/app/cloud-release.keystore frontend/android/keystore.properties
+  docker:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'docker')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1' }
+      - uses: docker/setup-buildx-action@v3
+      - name: Prepare source and build image without pushing
+        env:
+          RC_ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+          RC_VERSION: ${{ inputs.version }}
+          NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON: ${{ vars.NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON }}
+        run: |
+          node scripts/release-cloud-ci.mjs prepare
+          # BuildKit writes the gzip-layered archive itself: `docker save` on the overlay2
+          # arm64 runner exported uncompressed layers that were pushed to Docker Hub as-is.
+          mkdir -p release-docker
+          docker buildx build --platform "linux/$RC_ARCH" --secret id=github_token,env=GH_TOKEN --output "type=docker,dest=release-docker/image.tar,compression=gzip" --tag "cropflre/nowen-note:v$RC_VERSION-$RC_ARCH" --build-arg "APP_VERSION=$RC_VERSION" --build-arg "VCS_REF=$GITHUB_SHA" .
+          docker load -i release-docker/image.tar
+          node scripts/release-cloud-ci.mjs docker-stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-docker-${{ matrix.arch }}
+          path: release-docker/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  nas:
+    needs: [plan, docker]
+    if: contains(fromJSON(needs.plan.outputs.targets), 'fpk') || contains(fromJSON(needs.plan.outputs.targets), 'upk')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-docker-*
+          path: cloud-artifacts
+      - name: Build NAS packages from this run's images
+        env:
+          RC_VERSION: ${{ inputs.version }}
+          RC_TARGETS: ${{ needs.plan.outputs.targets }}
+          FNPACK_URL: ${{ vars.FNPACK_URL }}
+          FNPACK_SHA256: ${{ vars.FNPACK_SHA256 }}
+          NOWEN_FNOS_SIGNING_KEY_B64: ${{ secrets.NOWEN_FNOS_SIGNING_KEY_B64 }}
+          NOWEN_FNOS_SIGNING_CRT_B64: ${{ secrets.NOWEN_FNOS_SIGNING_CRT_B64 }}
+        run: node scripts/release-cloud-ci.mjs nas
+      - uses: actions/upload-artifact@v4
+        if: contains(fromJSON(needs.plan.outputs.targets), 'fpk')
+        with: { name: release-fpk, path: 'release-fpk/*', if-no-files-found: error, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        if: contains(fromJSON(needs.plan.outputs.targets), 'upk')
+        with: { name: release-upk, path: 'release-upk/*', if-no-files-found: error, retention-days: 7 }
+  fpk-native-runtime:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'fpk-native')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86, file_arch: x86_64, runner: ubuntu-latest }
+          - { arch: arm, file_arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm }
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and verify Debian 12 native runtime stage (${{ matrix.file_arch }})
+        env:
+          FPK_NATIVE_VERSION: ${{ inputs.version }}
+          FPK_ARCH: ${{ matrix.arch }}
+          FPK_FILE_ARCH: ${{ matrix.file_arch }}
+          NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON: ${{ vars.NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON }}
+        run: |
+          node scripts/release-cloud-ci.mjs prepare
+          npm ci
+          node scripts/fpk-native/build-fpk-native.mjs --arch "$FPK_ARCH" --stage-only --verify-in-debian
+          mkdir -p fpk-native-stage-out
+          tar -czf "fpk-native-stage-out/stage-${FPK_FILE_ARCH}.tar.gz" -C dist-fpk-native "nowen-note-native-${FPK_NATIVE_VERSION}-${FPK_FILE_ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fpk-native-stage-${{ matrix.arch }}
+          path: fpk-native-stage-out/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  fpk-native:
+    needs: [plan, fpk-native-runtime]
+    if: contains(fromJSON(needs.plan.outputs.targets), 'fpk-native')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fpk-native-stage-*
+          path: fpk-native-stages
+      - name: Pack verified universal native FPK archive (x86_64 + arm64)
+        env:
+          RC_VERSION: ${{ inputs.version }}
+          FNPACK_URL: ${{ vars.FNPACK_URL }}
+          FNPACK_SHA256: ${{ vars.FNPACK_SHA256 }}
+          NOWEN_FNOS_SIGNING_KEY_B64: ${{ secrets.NOWEN_FNOS_SIGNING_KEY_B64 }}
+          NOWEN_FNOS_SIGNING_CRT_B64: ${{ secrets.NOWEN_FNOS_SIGNING_CRT_B64 }}
+        run: node scripts/release-cloud-ci.mjs fpk-native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-fpk-native
+          path: release-fpk-native/*
+          if-no-files-found: error
+          retention-days: 7
+  clipper:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'clipper')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm, cache-dependency-path: packages/nowen-clipper/package-lock.json }
+      - run: |
+          rm -f releases/*.zip
+          npm ci && npm run pack:all
+        working-directory: packages/nowen-clipper
+      - uses: actions/upload-artifact@v4
+        with: { name: release-clipper, path: 'packages/nowen-clipper/releases/*.zip', if-no-files-found: error, retention-days: 7 }
+  hot:
+    # 热更新包：与桌面、安卓安装包同一提交、同样的构建命令；签名后用入库公钥和源码壳指纹复核。
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'hot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1', cache: npm }
+      - name: Build frontend and backend like the desktop and Android packages
+        env:
+          NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON: ${{ vars.NOWEN_OFFICIAL_REGISTRY_TRUST_ROOTS_JSON }}
+        run: |
+          node scripts/release-cloud-ci.mjs prepare
+          npm ci
+          (cd backend && npm ci)
+          (cd frontend && npm ci)
+          npm run build:all
+      - run: npm run test:hot-update
+      - name: Build hot-update bundles
+        env:
+          RC_VERSION: ${{ inputs.version }}
+        run: node scripts/hot-update/build-bundles.mjs --out release-hot --version "$RC_VERSION"
+      - name: Sign with the project hot-update key
+        env:
+          NOWEN_HOT_UPDATE_PRIVATE_KEY: ${{ secrets.NOWEN_HOT_UPDATE_PRIVATE_KEY }}
+        run: node scripts/hot-update/sign.mjs --dir release-hot
+      - name: Verify against committed public keys and this commit's runtime fingerprint
+        env:
+          RC_VERSION: ${{ inputs.version }}
+          RC_SHA: ${{ inputs.commit_sha }}
+        run: node scripts/hot-update/verify.mjs --dir release-hot --version "$RC_VERSION" --commit "$RC_SHA" --check-runtime
+      - uses: actions/upload-artifact@v4
+        with: { name: release-hot, path: 'release-hot/*', if-no-files-found: error, retention-days: 7 }
+  manifest:
+    needs: [plan, desktop, ios, store, android, docker, nas, fpk-native, clipper, hot]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.commit_sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.22.1' }
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'release-*', path: cloud-artifacts }
+      - run: npm ci --ignore-scripts
+      - name: Verify selected targets and create immutable inventory
+        env:
+          RC_REQUEST_ID: ${{ inputs.request_id }}
+          RC_SHA: ${{ inputs.commit_sha }}
+          RC_VERSION: ${{ inputs.version }}
+          RC_TARGETS: ${{ inputs.targets }}
+          RC_NOTES: ${{ inputs.notes }}
+        run: node scripts/release-cloud-ci.mjs manifest
+      - uses: actions/upload-artifact@v4
+        with: { name: release-manifest, path: release-manifest.json, if-no-files-found: error, retention-days: 7 }
