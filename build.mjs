@@ -11,7 +11,7 @@ const run = (cwd, cmd, args, env = {}) =>
     cwd,
     env: { ...process.env, ...env },
     stdio: "inherit",
-    shell: process.platform === "win32"
+    shell: true
   });
 if (!existsSync(join(root, "backend/node_modules/esbuild"))) run(join(root, "backend"), "npm", ["install", "--ignore-scripts"]);
 if (!process.env.NOWEN_SKIP_FRONTEND) {
