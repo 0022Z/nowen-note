@@ -5,8 +5,14 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const run = (cwd, cmd, args, env = process.env) => execFileSync(cmd, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" });
-
+//const run = (cwd, cmd, args, env = process.env) => execFileSync(cmd, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" });
+const run = (cwd, cmd, args, env = {}) =>
+  execFileSync(cmd, args, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: "inherit",
+    shell: process.platform === "win32"
+  });
 if (!existsSync(join(root, "backend/node_modules/esbuild"))) run(join(root, "backend"), "npm", ["install", "--ignore-scripts"]);
 if (!process.env.NOWEN_SKIP_FRONTEND) {
   if (!existsSync(join(root, "frontend/node_modules"))) run(join(root, "frontend"), "npm", ["install", "--ignore-scripts"]);
