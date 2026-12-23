@@ -4,7 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
+//const root = fileURLToPath(new URL("../../", import.meta.url));
+const root = fileURLToPath(new URL("./", import.meta.url));
 //const run = (cwd, cmd, args, env = process.env) => execFileSync(cmd, args, { cwd, env, stdio: "inherit", shell: process.platform === "win32" });
 const run = (cwd, cmd, args, env = {}) =>
   execFileSync(cmd, args, {
